@@ -45,12 +45,16 @@
   const planById = id => (id === "std" && STD ? STD : PLANES.find(p => p.id === id) || PLANES[1]);
   const medir = (e, p) => { try { window.medir && window.medir(e, p); } catch {} };
   // Lo que paga cada plan hoy: lanzamiento, código del planner y crédito de un Save the date. El servidor confirma el monto final.
+  const cent = n => Math.round(Number(n) * 100) / 100;
+  // Precio especial vigente de un plan (o del Save the date), si hay promoción activa.
+  const especialDe = id => { if (!LANZ || !LANZ.activo) return null; if (LANZ.precios) return LANZ.precios[id] ?? null; return LANZ.plan === id ? LANZ.precio : null; };
   function precioDe(pl, conDescuentos = true) {
     const lista = pl.precio; let precio = lista; const notas = [];
-    if (!pl.std && LANZ && LANZ.activo && LANZ.plan === pl.id) { precio = LANZ.precio; notas.push(["Precio de lanzamiento", precio - lista]); }
-    if (conDescuentos && !pl.std && data.referidoOk) { const d = Math.round(precio * (100 - REF_DESC) / 100) - precio; precio += d; notas.push([`Código ${data.referido} (−${REF_DESC}%)`, d]); }
-    if (conDescuentos && !pl.std && data.credito) { const d = -Math.min(precio, CREDITO); precio += d; notas.push(["Crédito de su Save the date", d]); }
-    return { lista, precio, notas };
+    const esp = especialDe(pl.id);
+    if (esp != null && esp < lista) { precio = esp; notas.push([`Precio especial hasta el ${hastaTexto(LANZ.hasta)}`, cent(precio - lista)]); }
+    if (conDescuentos && !pl.std && data.referidoOk) { const d = cent(cent(precio * (100 - REF_DESC) / 100) - precio); precio = cent(precio + d); notas.push([`Código ${data.referido} (−${REF_DESC}%)`, d]); }
+    if (conDescuentos && !pl.std && data.credito) { const d = -Math.min(precio, Number(data.credito.monto) || CREDITO); precio = cent(precio + d); notas.push(["Crédito de su Save the date", d]); }
+    return { lista, precio: cent(precio), notas };
   }
   const precioHtml = (pl, conDescuentos = true) => { const x = precioDe(pl, conDescuentos); return x.precio < x.lista ? `<s>${money(x.lista)}</s> ${money(x.precio)}` : money(x.precio); };
   // Modelos exclusivos: vienen desde el plan del medio (Celebración) o solo en el mayor (Gran Fiesta).
@@ -112,15 +116,18 @@
     const lz = LANZ && LANZ.activo ? LANZ : null;
     const banner = $("#lanzBanner");
     const hasta = lz ? hastaTexto(lz.hasta) : "";
-    if (banner) { banner.hidden = !lz; if (lz) banner.innerHTML = `<b>Precio de lanzamiento hasta el ${esc(hasta)}:</b> el plan ${esc(planById(lz.plan).nombre)} a <b>US$${lz.precio}</b> en vez de US$${lz.antes}. Vale aunque su evento sea en 2027 o 2028: el precio queda fijo desde que hacen su pedido.`; }
-    $$("[data-lanz]").forEach(n => { n.hidden = !lz; if (lz) n.textContent = `${planById(lz.plan).nombre} a US$${lz.precio} (antes US$${lz.antes}) hasta el ${hasta}`; });
+    const lista = PLANES.filter(p => especialDe(p.id) != null).map(p => `${p.nombre} a <b>${money(especialDe(p.id))}</b> <s>${money(p.precio)}</s>`);
+    if (STD && especialDe("std") != null) lista.push(`Save the date a <b>${money(especialDe("std"))}</b> <s>${money(STD.precio)}</s>`);
+    if (banner) { banner.hidden = !lz; if (lz) banner.innerHTML = `<b>Precio especial hasta el ${esc(hasta)}:</b> ${lista.join(" · ")}. Vale aunque su evento sea en 2027 o 2028: el precio queda fijo desde que hacen su pedido.`; }
+    const minimo = lz ? Math.min(...PLANES.map(p => especialDe(p.id) ?? p.precio)) : null;
+    $$("[data-lanz]").forEach(n => { n.hidden = !lz; if (lz) n.textContent = `Precio especial hasta el ${hasta}: desde ${money(minimo)} (antes ${money(Math.min(...PLANES.map(p => p.precio)))})`; });
     PLANES.forEach(p => box.append(el("article", { class: "plan" + (p.destacado ? " rec" : "") }, [
-      p.destacado ? el("span", { class: "badge", text: lz && lz.plan === p.id ? `Lanzamiento · hasta el ${hasta}` : "La que más eligen" }) : null,
+      p.destacado ? el("span", { class: "badge", text: "La que más eligen" }) : null,
       el("h3", { text: p.nombre }), p.invitados ? el("p", { class: "plan-inv", text: p.invitados }) : null, el("p", { class: "fmt", text: p.resumen }),
-      lz && lz.plan === p.id
-        ? el("p", { class: "price", html: `<small>USD</small>${lz.precio} <s class="antes">${lz.antes}</s>` })
+      especialDe(p.id) != null
+        ? el("p", { class: "price", html: `<small>USD</small>${especialDe(p.id)} <s class="antes">${p.precio}</s>` })
         : el("p", { class: "price", html: `<small>USD</small>${p.precio}` }),
-      el("p", { class: "per", text: lz && lz.plan === p.id ? `Pago único · precio de lanzamiento hasta el ${hasta}` : "Pago único" }),
+      el("p", { class: "per", text: especialDe(p.id) != null ? `Pago único · precio especial hasta el ${hasta}` : "Pago único" }),
       el("ul", {}, p.incluye.map(t => el("li", { html: `<svg aria-hidden="true"><use href="#delta"/></svg>${esc(t)}` }))),
       el("button", { class: "btn", type: "button", html: `Elegir ${esc(p.nombre)} ${arrow}`, onclick: () => { data.plan = p.id; save(); abrirPedido(data.modelo ? 2 : 1); } }),
     ])));
@@ -128,8 +135,8 @@
     if (sd && !STD) sd.textContent = "";
     if (sd && STD) {
       sd.textContent = "";
-      sd.append(el("div", { class: "std-txt" }, [el("span", { class: "label", text: "¿Todavía no tienen todos los detalles?" }), el("h3", { text: `${STD.nombre} · US$${STD.precio}` }),
-        el("p", { text: `${STD.resumen} Si después compran la invitación completa, se les descuentan los US$${CREDITO}.` }),
+      sd.append(el("div", { class: "std-txt" }, [el("span", { class: "label", text: "¿Todavía no tienen todos los detalles?" }), el("h3", { html: `${esc(STD.nombre)} · ${precioHtml(STD, false)}` }),
+        el("p", { text: `${STD.resumen} Si después compran la invitación completa, se les descuenta lo que pagaron por él.` }),
         el("ul", {}, STD.incluye.slice(0, 4).map(t => el("li", { html: `<svg aria-hidden="true"><use href="#delta"/></svg>${esc(t)}` })))]),
         el("button", { class: "btn gold", type: "button", html: `Empezar con el Save the date ${arrow}`, onclick: () => { data.plan = "std"; data.credito = null; if (modeloActual() && modeloActual().plan) data.modelo = ""; save(); abrirPedido(data.modelo ? 2 : 1); } }));
     }
@@ -375,7 +382,7 @@
         const c = el("div", { class: "pp" + (pl.destacado ? " rec" : "") + (bloqueado ? " off" : ""), role: "radio", tabindex: bloqueado ? "-1" : "0", "aria-disabled": String(bloqueado), "aria-checked": String(data.plan === pl.id) }, [
           pl.destacado ? el("span", { class: "badge", text: "Recomendado" }) : null,
           el("div", { class: "pp-h" }, [el("b", { text: pl.nombre }), el("span", { class: "pp-price", html: precioHtml(pl) })]), pl.invitados ? el("p", { class: "pp-inv", text: pl.invitados }) : null,
-          LANZ && LANZ.activo && LANZ.plan === pl.id ? el("p", { class: "pp-lz", text: `Precio de lanzamiento hasta el ${hastaTexto(LANZ.hasta)}` }) : null,
+          especialDe(pl.id) != null ? el("p", { class: "pp-lz", text: `Precio especial hasta el ${hastaTexto(LANZ.hasta)}` }) : null,
           el("p", { class: "pp-r", text: pl.resumen }),
           bloqueado ? el("p", { class: "pp-off", text: `No incluye el modelo ${mod.name}. Elijan ${mod.plan === "premium" ? N("premium") : `${N("clasico")} o ${N("premium")}`}, o cambien de modelo en el paso 1.` }) : null,
           el("ul", {}, pl.incluye.map(t => el("li", { text: t }))),
@@ -392,14 +399,14 @@
       if (!data.credito && STD) {
         const mod2 = modeloActual(), bloq = mod2 && mod2.plan;
         const c = el("div", { class: "pp std" + (bloq ? " off" : ""), role: "radio", tabindex: bloq ? "-1" : "0", "aria-disabled": String(Boolean(bloq)), "aria-checked": String(data.plan === "std") }, [
-          el("div", { class: "pp-h" }, [el("b", { text: `Solo ${STD.nombre}` }), el("span", { class: "pp-price", html: money(STD.precio) })]),
-          el("p", { class: "pp-r", text: `${STD.resumen} Sin lista ni confirmaciones. Si después compran la invitación, se les descuentan los US$${CREDITO}.` }),
+          el("div", { class: "pp-h" }, [el("b", { text: `Solo ${STD.nombre}` }), el("span", { class: "pp-price", html: precioHtml(STD, false) })]),
+          el("p", { class: "pp-r", text: `${STD.resumen} Sin lista ni confirmaciones. Si después compran la invitación, se les descuenta lo que pagaron por él.` }),
           bloq ? el("p", { class: "pp-off", text: `No incluye el modelo ${mod2.name}. Cambien de modelo en el paso 1.` }) : null]);
         const elegir = () => { if (bloq) return; data.plan = "std"; save(); err.textContent = ""; $$(".pp", box).forEach(x => x.setAttribute("aria-checked", String(x === c))); actualizarVista(false); };
         c.addEventListener("click", elegir); c.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); elegir(); } });
         box.append(c);
       }
-      if (data.credito) form.append(el("p", { class: "credito-nota", text: `Tienen US$${CREDITO} de crédito de su Save the date: ya está descontado en los precios.` }));
+      if (data.credito) form.append(el("p", { class: "credito-nota", text: `Tienen ${money(Number(data.credito.monto) || CREDITO)} de crédito de su Save the date: ya está descontado en los precios.` }));
       form.append(box,
         el("p", { class: "hint", text: "Corregir datos después (fecha, lugar, horas) es gratis y no gasta su ronda de ajustes." }));
     }
@@ -876,7 +883,7 @@
       if (p.credito && p.credito.usado) { alert("Ese crédito ya se usó en su invitación completa."); return; }
       const d = p.datos || {};
       ["tipo", "nombre1", "nombre2", "frase", "fecha", "hora", "zona", "lugar", "direccion", "mapa", "geo"].forEach(k => { if (d[k] != null) data[k] = d[k]; });
-      data.modelo = p.modelo; data.plan = "clasico"; data.credito = { id: mCompleta[1], key };
+      data.modelo = p.modelo; data.plan = "clasico"; data.credito = { id: mCompleta[1], key, monto: p.credito && p.credito.monto };
       if (p.correo) data.correo = p.correo; if (p.whatsapp) data.whatsapp = "+" + p.whatsapp;
       save(); store.del(PENDIENTE);
       cfgListo.then(() => abrirPedido(3));
